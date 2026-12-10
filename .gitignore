@@ -1,0 +1,28 @@
+# Build directories and CMake artifacts
+build/
+out/
+.vs/
+CMakeUserPresets.json
+
+# Compiled binaries and release archives (distribute via GitHub Releases)
+*.exe
+*.dll
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.zip
+
+# Local benchmark, verification, and media outputs
+verify_out/
+bench_out/
+bench_1200p_out/
+bench_upscale_out/
+*.mkv
+*.mp4
+*.h264
+*.h265
+*.nv12
+*.bgra
+*.log
