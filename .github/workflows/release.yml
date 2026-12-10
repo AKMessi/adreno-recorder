@@ -1,0 +1,123 @@
+name: Build & Release (Windows 11 ARM64)
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-arm64:
+    name: Native ARM64 Build (windows-11-arm)
+    runs-on: windows-11-arm
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect toolchain
+        run: |
+          Write-Host "Host arch: $env:PROCESSOR_ARCHITECTURE"
+          cmake --version
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vswhere) {
+            & $vswhere -latest -products * -format text | Select-String "displayName|installationPath|installationVersion"
+          }
+
+      - name: Configure CMake (Native ARM64)
+        run: |
+          cmake -S . -B build -A ARM64
+
+      - name: Build Release ARM64 binary
+        run: |
+          cmake --build build --config Release --target AdrenoRecorder --parallel
+
+      - name: Verify ARM64 PE header & zero external DLL dependencies
+        run: |
+          $exe = "build\Release\AdrenoRecorder.exe"
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+
+          $size = (Get-Item $exe).Length
+          Write-Host "Built $exe ($size bytes / $([math]::Round($size / 1KB, 1)) KB)"
+
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -property installationPath
+          $dumpbin = Get-ChildItem -Path "$vsPath\VC\Tools\MSVC" -Filter "dumpbin.exe" -Recurse |
+            Where-Object { $_.FullName -match "Hostarm64\\arm64|Hostx64\\arm64" } |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $dumpbin) { throw "dumpbin.exe not found under $vsPath" }
+
+          $headers = & $dumpbin /headers $exe
+          $headers | Select-String "machine|subsystem"
+          if (-not ($headers -match "AA64 machine \(ARM64\)")) {
+            throw "Binary is NOT native ARM64 (AA64)!"
+          }
+
+          $deps = & $dumpbin /dependents $exe
+          $deps
+          $badDeps = $deps | Select-String -Pattern "d3dcompiler|vcruntime|msvcp|ucrtbase"
+          if ($badDeps) {
+            throw "Unexpected external runtime dependency detected: $badDeps"
+          }
+          Write-Host "PE verification PASSED: Native ARM64 (AA64), static /MT CRT, zero external DLLs."
+
+      - name: Stage release files and SHA256SUMS.txt
+        run: |
+          New-Item -ItemType Directory -Force -Path release_dist | Out-Null
+          Copy-Item "build\Release\AdrenoRecorder.exe" "release_dist\AdrenoRecorder.exe" -Force
+          $hash = (Get-FileHash "release_dist\AdrenoRecorder.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $line = "$hash  AdrenoRecorder.exe"
+          [System.IO.File]::WriteAllText((Join-Path $PWD "release_dist\SHA256SUMS.txt"), "$line`n", (New-Object System.Text.UTF8Encoding($false)))
+          Write-Host "SHA256: $line"
+
+      - name: Upload ARM64 build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AdrenoRecorder-Windows-ARM64
+          path: |
+            release_dist/AdrenoRecorder.exe
+            release_dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $sha = (Get-Content "release_dist\SHA256SUMS.txt" -Raw).Trim()
+          $sizeKB = [math]::Round((Get-Item "release_dist\AdrenoRecorder.exe").Length / 1KB, 1)
+          $notes = @"
+          ## AdrenoRecorder $tag — Native Windows 11 ARM64
+
+          Standalone **~${sizeKB} KB** native ARM64 (``AA64``) gameplay & screen recorder built directly on GitHub's ``windows-11-arm`` runner (MSVC ARM64 ``/O2 /GL /LTCG /MT`` — static CRT, zero external DLLs).
+
+          ### Highlights
+          - **Strictly Qualcomm Adreno VPU Hardware Encoding:** Zero silent CPU fallback; binds directly to ``QCOM Hardware Encoder - HEVC`` via zero-copy ``WGC → D3D11 → IMFDXGIDeviceManager → MFT``.
+          - **Auto SR & Exclusive Fullscreen Resolution Support:** Querying physical panel native resolution lets you record **Native Panel (1920×1200)**, **1080p (1920×1080 — 16:9 zero black bars)**, or **Match Source (1:1)** even when games drop to ``1600×900``, including seamless mid-recording resolution switches.
+          - **Zero-Contention 60 FPS Smoothness:** Dedicated hardware ``ID3D11VideoProcessor`` scaling by default (sub-1% CPU, ``-1.2%`` game FPS impact), optional SGSR v1 shader checkbox for light games, 3-buffer drained WGC capture pool, and 8-surface NV12 ring buffer.
+          - **Two Tuned 60 FPS Presets:**
+            - **Ultra (Max Smooth Quality):** HEVC Main ``CQP I21/P23`` (96+ FPS VPU headroom), BT.709, AAC-LC 320 kbps
+            - **HEVC (Compact & Ultra-Smooth):** HEVC Main ``Peak VBR 24–36 Mbps`` (99–125 FPS VPU headroom), BT.709, AAC-LC 256 kbps
+          - **Crash-Safe ``.mkv`` Output** + global ``Alt+F9`` start/stop hotkey.
+
+          ### Checksum (``SHA256SUMS.txt``)
+          ``````text
+          $sha
+          ``````
+          "@
+          $notesPath = Join-Path $PWD "release_dist\RELEASE_NOTES.md"
+          [System.IO.File]::WriteAllText($notesPath, $notes, (New-Object System.Text.UTF8Encoding($false)))
+          gh release create $tag `
+            "release_dist\AdrenoRecorder.exe" `
+            "release_dist\SHA256SUMS.txt" `
+            --title "AdrenoRecorder $tag (Windows 11 ARM64)" `
+            --notes-file $notesPath

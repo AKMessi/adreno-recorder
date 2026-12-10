@@ -1,6 +1,9 @@
 # AdrenoRecorder (Native Windows ARM64 — Auto SR & SGSR v1 Edition)
 
-Lightweight, zero-bloat standalone native ARM64 gameplay & screen recorder engineered specifically for **Acer Swift 14 AI — Snapdragon X Plus (X1P-42-100) + Qualcomm Adreno X1-45 GPU + Qualcomm Adreno VPU** on Windows 11 ARM64.
+Lightweight, zero-bloat standalone native ARM64 gameplay & screen recorder built for **Snapdragon X Plus / Elite Windows 11 ARM64 PCs** with the Qualcomm Adreno VPU (developed & tested on Acer Swift 14 AI / X1P-42-100).
+
+## Download
+Grab the latest standalone ~470 KB native ARM64 `AdrenoRecorder.exe` + `SHA256SUMS.txt` (built directly on GitHub's `windows-11-arm` runner with static `/MT` CRT and zero external DLLs) from the **[Releases](https://github.com/AKMessi/adreno-recorder/releases)** page.
 
 ## Key Engineering Highlights
 - **Auto SR & Exclusive Fullscreen Resolution Fix (Native `1920×1200` / `1920×1080` Output)**:
@@ -29,13 +32,16 @@ Lightweight, zero-bloat standalone native ARM64 gameplay & screen recorder engin
 - **Start / Stop Recording**: `Alt + F9` (global hotkey) or the primary button
 - **Output Resolution**: `Native Panel (1920×1200)`, `1080p (1920×1080 — 16:9 Zero Black Bars)`, or `Match Source (1:1)`
 - **Capture Source**: Monitor (shows both active & panel native resolution when lowered) or individual game/application window (+ Refresh)
-- **Live Telemetry Card**: Displays active encoder, `Cap W×H → Enc W×H [WGC + SGSR v1]` (or `1:1`), live FPS, dropped frames, bitrate, elapsed time, and file size
+- **Live Telemetry Card**: Displays active encoder, `Cap W×H → Enc W×H [WGC + HW Scale]` / `[WGC + SGSR v1]` (or `1:1`), live FPS, dropped frames, bitrate, elapsed time, and file size
 - **System Audio**: Toggleable WASAPI loopback (remembered across launches)
 - **Output Folder**: Remembered automatically (`HKCU\Software\AdrenoRecorder`), with live `< 15 GB` low-disk-space warning
 
 ## Build (Native ARM64)
 ```powershell
-cmake -S . -B build -G "Visual Studio 17 2022" -A ARM64
+cmake -S . -B build -A ARM64
 cmake --build build --config Release --target AdrenoRecorder
 ```
 Output binary: `build\Release\AdrenoRecorder.exe`
+
+## License
+Released under the [MIT License](LICENSE). Optional SGSR v1 shader code ([`src/shaders/sgsr_v1.hlsl`](src/shaders/sgsr_v1.hlsl)) includes attribution under the BSD 3-Clause License — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

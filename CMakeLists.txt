@@ -119,12 +119,16 @@ target_link_libraries(bench_upscaler PRIVATE
 
 # Compile Qualcomm SGSR v1 GPU upscaler shader into precompiled DXBC headers at build time
 # (eliminates runtime d3dcompiler_47.dll dependency for a 100% self-contained standalone .exe)
+file(GLOB WIN10_SDK_FXC_HINTS
+    "C:/Program Files (x86)/Windows Kits/10/bin/10.0.*/arm64"
+    "C:/Program Files (x86)/Windows Kits/10/bin/10.0.*/x64"
+)
+list(SORT WIN10_SDK_FXC_HINTS ORDER DESCENDING)
 find_program(FXC_EXE NAMES fxc fxc.exe
     HINTS
         "C:/Program Files (x86)/Windows Kits/10/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/arm64"
         "C:/Program Files (x86)/Windows Kits/10/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64"
-        "C:/Program Files (x86)/Windows Kits/10/bin/10.0.22621.0/arm64"
-        "C:/Program Files (x86)/Windows Kits/10/bin/10.0.22621.0/x64"
+        ${WIN10_SDK_FXC_HINTS}
 )
 if(NOT FXC_EXE)
     message(FATAL_ERROR "Windows SDK fxc.exe not found; required to compile SGSR v1 HLSL shader.")

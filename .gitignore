@@ -1,5 +1,6 @@
 # Build directories and CMake artifacts
 build/
+release_dist/
 out/
 .vs/
 CMakeUserPresets.json
