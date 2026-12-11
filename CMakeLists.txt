@@ -161,6 +161,7 @@ add_executable(AdrenoRecorder WIN32
     src/screen_capture.cpp
     src/audio_capture.cpp
     src/mkv_muxer.cpp
+    src/mp4_muxer.cpp
     src/app.manifest
     "${SGSR_VS_H}"
     "${SGSR_PS_H}"

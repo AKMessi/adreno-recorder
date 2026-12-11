@@ -22,7 +22,9 @@ Grab the latest standalone ~470 KB native ARM64 `AdrenoRecorder.exe` + `SHA256SU
 - **Zero-Copy GPU Pipeline**: `WGC` (3-buffer drained frame pool with immediate flush & DXGI fallback) → dedicated hardware `ID3D11VideoProcessor` (BT.709 RGB Full → NV12 Studio, `1/255` color accuracy) → 8-surface tracked D3D11 NV12 ring buffer → `IMFDXGIDeviceManager` + `MFCreateDXGISurfaceBuffer` straight into the Qualcomm VPU.
 - **Gameplay-Grade Smoothness & Low Overhead**: High-resolution hardware waitable timer (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`), DWM-phase-locked rational 60 FPS QPC pacing, MMCSS `Games` high thread priority, and elevated DXGI GPU scheduling priority (`SetGPUThreadPriority`) so recordings stay locked at 60.00 FPS with sub-1% CPU even under heavy 3D game load.
 - **Studio AAC Audio**: WASAPI Loopback → Microsoft AAC-LC (48 kHz stereo, **320 kbps** on Ultra / **256 kbps** on HEVC) synchronized to the shared QPC master clock with automatic silence-gap fill and 0.0 ms A/V drift.
-- **Crash-Safe Matroska (`.mkv`) Muxer**: Streams clusters incrementally to disk using unknown-size EBML while open and flushes every completed 2-second keyframe cluster, back-patching `Cues`, `SeekHead`, and `Duration` on clean stop.
+- **Dual Container Output (`.mkv` & `.mp4`, Zero External Libraries)**:
+  - **MKV (`.mkv` — Crash-Safe Streaming):** Streams clusters incrementally to disk using unknown-size EBML while open and flushes every completed 2-second keyframe cluster, back-patching `Cues`, `SeekHead`, and `Duration` on clean stop.
+  - **MP4 (`.mp4` — Universal Compatibility):** Native ISO/IEC 14496-12/15 muxer with `hvc1`/`avc1` + `colr(nclx BT.709)` + `pasp(1:1)`, exact 90 kHz timestamps, 64-bit `mdat`/`co64` (>4 GB safe), and `mp4a`/`esds` AAC-LC — ready to drop directly into Premiere Pro, DaVinci Resolve, CapCut, QuickTime, Discord, and mobile devices without remuxing.
 
 ## Empirically Tuned Presets (60 FPS)
 1. **60 FPS — Ultra (Max Smooth Quality)**: `QCOM Hardware Encoder - HEVC` Main (auto L4.1/L5.0), CQP mode (`FrameTypeQP = I21 / P23`, **96+ FPS VPU headroom** even on noisy desert gameplay, 41.2 dB PSNR / 0.968 SSIM), `QualityVsSpeed = 100`, GOP 120 (2s), BT.709 Studio (`tv/bt709/bt709/bt709`), **AAC-LC 320 kbps**.
@@ -31,6 +33,7 @@ Grab the latest standalone ~470 KB native ARM64 `AdrenoRecorder.exe` + `SHA256SU
 ## Controls & Hotkeys
 - **Start / Stop Recording**: `Alt + F9` (global hotkey) or the primary button
 - **Output Resolution**: `Native Panel (1920×1200)`, `1080p (1920×1080 — 16:9 Zero Black Bars)`, or `Match Source (1:1)`
+- **Output Format**: `MKV (.mkv — Crash-Safe Streaming)` or `MP4 (.mp4 — Universal Compatibility)` (remembered across launches)
 - **Capture Source**: Monitor (shows both active & panel native resolution when lowered) or individual game/application window (+ Refresh)
 - **Live Telemetry Card**: Displays active encoder, `Cap W×H → Enc W×H [WGC + HW Scale]` / `[WGC + SGSR v1]` (or `1:1`), live FPS, dropped frames, bitrate, elapsed time, and file size
 - **System Audio**: Toggleable WASAPI loopback (remembered across launches)

@@ -1,6 +1,7 @@
 #include "mkv_muxer.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace {
@@ -610,9 +611,10 @@ bool MkvMuxer::WriteSimpleBlock(uint8_t trackNum, int64_t ptsMs, const uint8_t* 
     return true;
 }
 
-bool MkvMuxer::WriteVideoFrame(const uint8_t* annexBData, size_t size, int64_t ptsMs, bool isKeyframe) {
+bool MkvMuxer::WriteVideoFrame(const uint8_t* annexBData, size_t size, int64_t pts100ns, bool isKeyframe) {
     std::lock_guard<std::mutex> lk(mtx_);
     if (!file_ || finalized_ || !annexBData || size == 0) return false;
+    int64_t ptsMs = static_cast<int64_t>(std::llround(static_cast<double>(pts100ns) / 10000.0));
 
     auto nalus = SplitAnnexBNalus(annexBData, size);
     if (nalus.empty()) return true;

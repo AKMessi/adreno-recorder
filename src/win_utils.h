@@ -41,12 +41,14 @@ inline double BytesToGB(uint64_t bytes) {
     return static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0);
 }
 
-inline std::wstring MakeRecordingFilePath(const std::wstring& folder, const std::wstring& presetTag) {
+inline std::wstring MakeRecordingFilePath(const std::wstring& folder, const std::wstring& presetTag,
+                                          const wchar_t* ext = L".mkv") {
     SYSTEMTIME st{};
     GetLocalTime(&st);
     wchar_t fname[128];
-    swprintf_s(fname, L"AdrenoRec_%04u-%02u-%02u_%02u-%02u-%02u_%s.mkv",
-               st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, presetTag.c_str());
+    swprintf_s(fname, L"AdrenoRec_%04u-%02u-%02u_%02u-%02u-%02u_%s%s",
+               st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond,
+               presetTag.c_str(), (ext && ext[0]) ? ext : L".mkv");
     std::wstring out = folder;
     if (!out.empty() && out.back() != L'\\' && out.back() != L'/') out.push_back(L'\\');
     out += fname;

@@ -28,6 +28,7 @@
 #include <condition_variable>
 #include <deque>
 #include <future>
+#include <memory>
 #include <sstream>
 
 #include <winrt/base.h>
@@ -292,7 +293,7 @@ struct RecorderSession {
     Nv12SurfacePool pool;
     ScreenCapture capture;
     AudioCaptureEncoder audio;
-    MkvMuxer muxer;
+    std::unique_ptr<IMuxer> muxer;
 
     LARGE_INTEGER qpcFreq{};
     LARGE_INTEGER qpcStart{};
@@ -513,7 +514,7 @@ struct RecorderSession {
             mftActivate->ShutdownObject();
             mftActivate.Reset();
         }
-        muxer.Finalize();
+        if (muxer) muxer->Finalize();
         pool.Reset();
     }
 };
@@ -896,26 +897,34 @@ void RecorderEngine::SessionThreadMain(RecordingRequest req, void* startPromiseP
     }
 
     // 8. Initialize WASAPI loopback + AAC encoder if enabled (320 kbps Ultra / 256 kbps HEVC)
-    MkvAudioConfig audioCfg{};
+    MuxAudioConfig audioCfg{};
     if (req.captureSystemAudio) {
         std::string audErr;
         if (impl->audio.Initialize(audErr, p.audioKbps)) {
             audioCfg.enabled = true;
             audioCfg.sampleRate = impl->audio.GetSampleRate();
             audioCfg.channels = impl->audio.GetChannels();
+            audioCfg.bitrateBps = p.audioKbps * 1000u;
             audioCfg.audioSpecificConfig = impl->audio.GetAudioSpecificConfig();
         } else {
             audioCfg.enabled = false;
         }
     }
 
-    // 9. Open crash-safe streaming Matroska (.mkv) container
+    // 9. Open selected container muxer (.mkv crash-safe streaming or .mp4 universal ISO BMFF)
+    const bool isMp4 = (req.containerFormat == ContainerFormat::Mp4);
+    if (isMp4) {
+        impl->muxer = std::make_unique<Mp4Muxer>();
+    } else {
+        impl->muxer = std::make_unique<MkvMuxer>();
+    }
+
     std::wstring resTag = std::to_wstring(p.height) + L"p60_" + p.fileTag;
     impl->outputPath = !req.explicitOutputFile.empty()
         ? req.explicitOutputFile
-        : MakeRecordingFilePath(req.outputFolder, resTag);
+        : MakeRecordingFilePath(req.outputFolder, resTag, isMp4 ? L".mp4" : L".mkv");
 
-    MkvVideoConfig vcfg{};
+    MuxVideoConfig vcfg{};
     vcfg.codec = p.codec;
     vcfg.width = p.width;
     vcfg.height = p.height;
@@ -923,7 +932,7 @@ void RecorderEngine::SessionThreadMain(RecordingRequest req, void* startPromiseP
     vcfg.fpsDen = 1;
     vcfg.bitDepth = 8;
 
-    if (!impl->muxer.Open(impl->outputPath, vcfg, audioCfg)) {
+    if (!impl->muxer->Open(impl->outputPath, vcfg, audioCfg)) {
         return failStart("Failed to create output file: " + WideToUtf8(impl->outputPath), impl);
     }
 
@@ -957,7 +966,7 @@ void RecorderEngine::SessionThreadMain(RecordingRequest req, void* startPromiseP
     if (audioCfg.enabled) {
         impl->audio.Start(impl->qpcStart.QuadPart, impl->qpcFreq.QuadPart,
                           [impl](const uint8_t* data, size_t size, int64_t ptsMs) {
-                              impl->muxer.WriteAudioFrame(data, size, ptsMs);
+                              if (impl->muxer) impl->muxer->WriteAudioFrame(data, size, ptsMs);
                           });
     }
 
@@ -968,6 +977,7 @@ void RecorderEngine::SessionThreadMain(RecordingRequest req, void* startPromiseP
         stats_.isRecording = true;
         stats_.activeMftName = impl->activeMftName;
         stats_.captureMethod = impl->capture.GetCaptureMethodName();
+        stats_.containerFormat = req.containerFormat;
         stats_.capWidth = initW;
         stats_.capHeight = initH;
         stats_.encWidth = p.width;
@@ -1203,7 +1213,6 @@ void RecorderEngine::SessionThreadMain(RecordingRequest req, void* startPromiseP
 
                 LONGLONG sampleTime100ns = 0;
                 outS->GetSampleTime(&sampleTime100ns);
-                int64_t ptsMs = static_cast<int64_t>(std::llround(static_cast<double>(sampleTime100ns) / 10000.0));
                 bool isKey = (MFGetAttributeUINT32(outS.Get(), MFSampleExtension_CleanPoint, 0) != 0);
 
                 ComPtr<IMFMediaBuffer> contig;
@@ -1211,7 +1220,7 @@ void RecorderEngine::SessionThreadMain(RecordingRequest req, void* startPromiseP
                     BYTE* pData = nullptr;
                     DWORD maxLen = 0, curLen = 0;
                     if (SUCCEEDED(contig->Lock(&pData, &maxLen, &curLen)) && curLen > 0) {
-                        impl->muxer.WriteVideoFrame(pData, curLen, ptsMs, isKey);
+                        if (impl->muxer) impl->muxer->WriteVideoFrame(pData, curLen, sampleTime100ns, isKey);
                         contig->Unlock();
 
                         ++encodedFrames;
@@ -1239,7 +1248,7 @@ void RecorderEngine::SessionThreadMain(RecordingRequest req, void* startPromiseP
                             ? (static_cast<double>(rollingOut.size() - 1) / winDur)
                             : (nowSec > 0.05 ? encodedFrames / nowSec : 0.0);
                         stats_.liveBitrateMbps = (winBytes * 8.0) / winDur / 1e6;
-                        stats_.fileBytes = impl->muxer.GetBytesWritten();
+                        stats_.fileBytes = impl->muxer ? impl->muxer->GetBytesWritten() : 0;
                     }
                 }
             }
@@ -1259,12 +1268,12 @@ void RecorderEngine::SessionThreadMain(RecordingRequest req, void* startPromiseP
     // Graceful teardown on the exact MTA thread that created all COM/D3D11/MFT objects
     impl->audio.Stop();
     impl->capture.Stop();
-    impl->muxer.Finalize();
+    if (impl->muxer) impl->muxer->Finalize();
 
     {
         std::lock_guard<std::mutex> lk(statsMtx_);
         stats_.isRecording = false;
-        stats_.fileBytes = impl->muxer.GetBytesWritten();
+        stats_.fileBytes = impl->muxer ? impl->muxer->GetBytesWritten() : 0;
     }
     recording_.store(false);
 

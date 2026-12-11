@@ -2,6 +2,7 @@
 
 #include "audio_capture.h"
 #include "mkv_muxer.h"
+#include "mp4_muxer.h"
 #include "presets.h"
 #include "screen_capture.h"
 
@@ -15,6 +16,7 @@ struct RecordingStats {
     bool isRecording = false;
     std::string activeMftName;
     std::string captureMethod; // "WGC", "DXGI", or "DXGI-AutoSR"
+    ContainerFormat containerFormat = ContainerFormat::Mkv;
     uint32_t capWidth = 0;
     uint32_t capHeight = 0;
     uint32_t encWidth = 0;
@@ -33,6 +35,7 @@ struct RecordingStats {
 struct RecordingRequest {
     PresetId preset = PresetId::Ultra;
     OutputResolutionMode resolutionMode = OutputResolutionMode::NativePanel;
+    ContainerFormat containerFormat = ContainerFormat::Mkv;
     bool enableSgsrUpscaler = false; // Default OFF: zero-contention HW VideoProcessor avoids 3D shader stalls in AAA games
     CaptureSource source{};
     bool captureSystemAudio = true;

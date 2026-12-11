@@ -107,7 +107,7 @@ jobs:
           - **Two Tuned 60 FPS Presets:**
             - **Ultra (Max Smooth Quality):** HEVC Main ``CQP I21/P23`` (96+ FPS VPU headroom), BT.709, AAC-LC 320 kbps
             - **HEVC (Compact & Ultra-Smooth):** HEVC Main ``Peak VBR 24–36 Mbps`` (99–125 FPS VPU headroom), BT.709, AAC-LC 256 kbps
-          - **Crash-Safe ``.mkv`` Output** + global ``Alt+F9`` start/stop hotkey.
+          - **Dual Container Support:** Record directly to crash-safe **``.mkv``** or universal **``.mp4``** (``hvc1`` + BT.709 ``colr`` + 64-bit ``co64`` + ``mp4a`` AAC-LC) + global ``Alt+F9`` start/stop hotkey.
 
           ### Checksum (``SHA256SUMS.txt``)
           ``````text

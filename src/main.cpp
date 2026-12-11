@@ -66,6 +66,7 @@ constexpr int kIdDiskStatus    = 1010;
 constexpr int kIdHwBanner      = 1011;
 constexpr int kIdResCombo      = 1012;
 constexpr int kIdSgsrCheck     = 1013;
+constexpr int kIdFormatCombo   = 1014;
 
 constexpr int kHotkeyToggleRec = 1;
 constexpr UINT_PTR kTimerStats = 1;
@@ -80,6 +81,7 @@ struct AppState {
     HWND cbSource = nullptr;
     HWND btnRefresh = nullptr;
     HWND chkAudio = nullptr;
+    HWND cbFormat = nullptr;
     HWND edtFolder = nullptr;
     HWND btnBrowse = nullptr;
     HWND btnOpenFolder = nullptr;
@@ -219,6 +221,7 @@ void SetControlsEnabled(AppState* app, bool enabled) {
     EnableWindow(app->cbSource, enabled);
     EnableWindow(app->btnRefresh, enabled);
     EnableWindow(app->chkAudio, enabled);
+    EnableWindow(app->cbFormat, enabled);
     EnableWindow(app->btnBrowse, enabled);
 }
 
@@ -247,10 +250,12 @@ void ToggleRecording(AppState* app) {
     int presetIdx = static_cast<int>(SendMessageW(app->cbPreset, CB_GETCURSEL, 0, 0));
     int resIdx = static_cast<int>(SendMessageW(app->cbRes, CB_GETCURSEL, 0, 0));
     if (resIdx < 0 || resIdx > 2) resIdx = 0;
+    int fmtIdx = static_cast<int>(SendMessageW(app->cbFormat, CB_GETCURSEL, 0, 0));
 
     RecordingRequest req{};
     req.preset = (presetIdx == 1) ? PresetId::Hevc : PresetId::Ultra;
     req.resolutionMode = static_cast<OutputResolutionMode>(resIdx);
+    req.containerFormat = (fmtIdx == 1) ? ContainerFormat::Mp4 : ContainerFormat::Mkv;
     req.enableSgsrUpscaler = (SendMessageW(app->chkSgsr, BM_GETCHECK, 0, 0) == BST_CHECKED);
     req.source = app->sources[srcIdx];
     req.captureSystemAudio = (SendMessageW(app->chkAudio, BM_GETCHECK, 0, 0) == BST_CHECKED);
@@ -359,18 +364,19 @@ void PaintStatusCard(AppState* app, HDC hdc) {
                 ? L"QCOM HEVC" : L"QCOM H.264";
         }
         std::wstring methodW = Utf8ToWide(st.captureMethod);
+        std::wstring fmtW = (st.containerFormat == ContainerFormat::Mp4) ? L"MP4" : L"MKV";
         if (st.capWidth > 0 && st.capHeight > 0 && st.encWidth > 0 && st.encHeight > 0 &&
             (st.capWidth != st.encWidth || st.capHeight != st.encHeight)) {
             std::wstring scalerTag = st.upscalerActive ? L" + SGSR v1" : L" + HW Scale";
-            headerText = L"REC  •  " + shortMft +
-                         L"  •  Cap " + std::to_wstring(st.capWidth) + L"×" + std::to_wstring(st.capHeight) +
-                         L" → Enc " + std::to_wstring(st.encWidth) + L"×" + std::to_wstring(st.encHeight) +
+            headerText = L"REC " + fmtW + L"  •  " + shortMft +
+                         L"  •  " + std::to_wstring(st.capWidth) + L"×" + std::to_wstring(st.capHeight) +
+                         L" → " + std::to_wstring(st.encWidth) + L"×" + std::to_wstring(st.encHeight) +
                          L"  [" + methodW + scalerTag + L"]";
         } else {
             std::wstring resTag = (st.encWidth > 0 && st.encHeight > 0)
                 ? (L"  •  " + std::to_wstring(st.encWidth) + L"×" + std::to_wstring(st.encHeight) + L" (1:1)")
                 : L"";
-            headerText = L"REC  •  " + shortMft + resTag + L"  [" + methodW + L"]";
+            headerText = L"REC " + fmtW + L"  •  " + shortMft + resTag + L"  [" + methodW + L"]";
         }
     } else if (!app->lastUiError.empty()) {
         SetTextColor(memDC, RGB(248, 113, 113));
@@ -570,7 +576,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             pad + cw - refreshW, y, refreshW, app->S(26), hwnd, asMenu(kIdRefreshBtn), nullptr, nullptr);
         y += app->S(34);
 
-        // 3. System audio checkbox
+        // 4. System audio checkbox
         app->chkAudio = CreateWindowExW(0, L"BUTTON", L"Record System / Game Audio  (WASAPI Loopback → AAC-LC 48 kHz)",
             WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | WS_TABSTOP,
             pad, y, cw, app->S(22), hwnd, asMenu(kIdAudioCheck), nullptr, nullptr);
@@ -581,8 +587,25 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         SendMessageW(app->chkAudio, BM_SETCHECK, savedAudio ? BST_CHECKED : BST_UNCHECKED, 0);
         y += app->S(30);
 
-        // 4. Output folder picker + Open button + Free space / <15GB warning
-        mkLabel(L"OUTPUT FOLDER (CRASH-SAFE .MKV)", pad, y, cw, app->S(16), app->fontSmall);
+        // 5. Output container format selector (MKV crash-safe vs MP4 universal)
+        mkLabel(L"OUTPUT FORMAT", pad, y, cw, app->S(16), app->fontSmall);
+        y += app->S(18);
+        app->cbFormat = CreateWindowExW(0, WC_COMBOBOXW, L"",
+            WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+            pad, y, cw, app->S(100), hwnd, asMenu(kIdFormatCombo), nullptr, nullptr);
+        SendMessageW(app->cbFormat, WM_SETFONT, reinterpret_cast<WPARAM>(app->fontUi), TRUE);
+        SetWindowTheme(app->cbFormat, L"DarkMode_CFD", nullptr);
+        SendMessageW(app->cbFormat, CB_ADDSTRING, 0,
+            reinterpret_cast<LPARAM>(L"MKV (.mkv — Crash-Safe Streaming, Power-Cut Resilient)"));
+        SendMessageW(app->cbFormat, CB_ADDSTRING, 0,
+            reinterpret_cast<LPARAM>(L"MP4 (.mp4 — Universal Compatibility: Editors, Discord, Phones)"));
+        DWORD savedFmt = 0;
+        LoadRegDword(L"ContainerFormat", savedFmt);
+        SendMessageW(app->cbFormat, CB_SETCURSEL, (savedFmt == 1) ? 1 : 0, 0);
+        y += app->S(34);
+
+        // 6. Output folder picker + Open button + Free space / <15GB warning
+        mkLabel(L"OUTPUT FOLDER", pad, y, cw, app->S(16), app->fontSmall);
         y += app->S(18);
         int browseW = app->S(76);
         int openW = app->S(58);
@@ -653,6 +676,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         } else if (id == kIdAudioCheck && code == BN_CLICKED) {
             bool chk = (SendMessageW(app->chkAudio, BM_GETCHECK, 0, 0) == BST_CHECKED);
             SaveRegDword(L"CaptureAudio", chk ? 1u : 0u);
+        } else if (id == kIdFormatCombo && code == CBN_SELCHANGE) {
+            int sel = static_cast<int>(SendMessageW(app->cbFormat, CB_GETCURSEL, 0, 0));
+            SaveRegDword(L"ContainerFormat", static_cast<DWORD>(sel == 1 ? 1 : 0));
         } else if (id == kIdRefreshBtn && code == BN_CLICKED) {
             PopulateSources(app, true);
         } else if (id == kIdBrowseBtn && code == BN_CLICKED) {
@@ -791,6 +817,7 @@ int RunCliSelfTest(int argc, LPWSTR* argv) {
 
     PresetId preset = PresetId::Ultra;
     OutputResolutionMode resMode = OutputResolutionMode::NativePanel;
+    ContainerFormat containerFmt = ContainerFormat::Mkv;
     bool enableSgsr = false;
     int seconds = 8;
     bool captureAudio = true;
@@ -810,6 +837,10 @@ int RunCliSelfTest(int argc, LPWSTR* argv) {
             if (val == L"1080p" || val == L"1080") resMode = OutputResolutionMode::Fixed1080p;
             else if (val == L"match" || val == L"source") resMode = OutputResolutionMode::MatchSource;
             else resMode = OutputResolutionMode::NativePanel;
+        } else if (arg == L"--format" && i + 1 < argc) {
+            std::wstring val = argv[++i];
+            if (val == L"mp4" || val == L"MP4") containerFmt = ContainerFormat::Mp4;
+            else containerFmt = ContainerFormat::Mkv;
         } else if (arg == L"--sgsr" && i + 1 < argc) {
             enableSgsr = (_wtoi(argv[++i]) != 0);
         } else if (arg == L"--sim-cap" && i + 1 < argc) {
@@ -866,6 +897,7 @@ int RunCliSelfTest(int argc, LPWSTR* argv) {
     RecordingRequest req{};
     req.preset = preset;
     req.resolutionMode = resMode;
+    req.containerFormat = containerFmt;
     req.enableSgsrUpscaler = enableSgsr;
     req.source = chosenSrc;
     req.source.syntheticTestMode = simCapMode;
@@ -876,8 +908,10 @@ int RunCliSelfTest(int argc, LPWSTR* argv) {
     auto pCfg = GetPresetConfig(preset);
     const char* resModeStr = (resMode == OutputResolutionMode::Fixed1080p) ? "1080p" :
                              (resMode == OutputResolutionMode::MatchSource) ? "match" : "native";
-    printf("CLI_TEST_START: preset=%s res_mode=%s source=%s src_cur=%ux%u src_native=%ux%u audio=%d duration=%ds\n",
+    const char* fmtStr = (containerFmt == ContainerFormat::Mp4) ? "mp4" : "mkv";
+    printf("CLI_TEST_START: preset=%s format=%s res_mode=%s source=%s src_cur=%ux%u src_native=%ux%u audio=%d duration=%ds\n",
            WideToUtf8(pCfg.uiName).c_str(),
+           fmtStr,
            resModeStr,
            WideToUtf8(req.source.label).c_str(),
            req.source.width, req.source.height,
@@ -998,7 +1032,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
 
     UINT sysDpi = GetDpiForSystem();
     auto sDpi = [&](int px) { return MulDiv(px, static_cast<int>(sysDpi), 96); };
-    RECT wr = {0, 0, sDpi(540), sDpi(486)};
+    RECT wr = {0, 0, sDpi(540), sDpi(536)};
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
     AdjustWindowRectExForDpi(&wr, style, FALSE, 0, sysDpi);
 
