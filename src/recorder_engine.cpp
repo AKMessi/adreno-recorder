@@ -695,15 +695,17 @@ void RecorderEngine::SessionThreadMain(RecordingRequest req, void* startPromiseP
         impl->capture.ReleaseAcquiredFrame();
     }
 
-    // Resolve target encode dimensions from selected OutputResolutionMode (even-aligned for 4:2:0 NV12)
+    // Resolve target encode dimensions & validate display support for 1440p / 4K
+    DisplayCaps caps = req.source.displayCaps;
+    if ((caps.nativeWidth == 0 || caps.maxWidth == 0) && req.source.hMonitor) {
+        QueryMonitorDisplayCaps(req.source.hMonitor, caps);
+    }
+
     uint32_t targetW = initW;
     uint32_t targetH = initH;
     if (req.resolutionMode == OutputResolutionMode::NativePanel) {
-        uint32_t natW = req.source.nativeWidth;
-        uint32_t natH = req.source.nativeHeight;
-        if ((natW == 0 || natH == 0) && req.source.hMonitor) {
-            QueryMonitorNativeResolution(req.source.hMonitor, natW, natH);
-        }
+        uint32_t natW = (caps.nativeWidth > 0) ? caps.nativeWidth : req.source.nativeWidth;
+        uint32_t natH = (caps.nativeHeight > 0) ? caps.nativeHeight : req.source.nativeHeight;
         if (natW > 0 && natH > 0) {
             targetW = natW;
             targetH = natH;
@@ -711,12 +713,27 @@ void RecorderEngine::SessionThreadMain(RecordingRequest req, void* startPromiseP
     } else if (req.resolutionMode == OutputResolutionMode::Fixed1080p) {
         targetW = 1920;
         targetH = 1080;
+    } else if (req.resolutionMode == OutputResolutionMode::Fixed1440p) {
+        if (!caps.supports1440p && !req.allowUnsupportedResolutionForTest) {
+            return failStart("Selected display (" + std::to_string(caps.maxWidth) + "x" +
+                             std::to_string(caps.maxHeight) + ") does not support 1440p output.", impl);
+        }
+        targetW = 2560;
+        targetH = 1440;
+    } else if (req.resolutionMode == OutputResolutionMode::Fixed4K) {
+        if (!caps.supports4K && !req.allowUnsupportedResolutionForTest) {
+            return failStart("Selected display (" + std::to_string(caps.maxWidth) + "x" +
+                             std::to_string(caps.maxHeight) + ") does not support 4K UHD output.", impl);
+        }
+        targetW = 3840;
+        targetH = 2160;
     } else {
         targetW = initW;
         targetH = initH;
     }
-    impl->preset.width  = std::clamp(targetW & ~1u, 16u, 3840u);
-    impl->preset.height = std::clamp(targetH & ~1u, 16u, 2160u);
+
+    // Apply empirically scaled GOP, bitrate, and rate-control tuning for exact WxH @ 30/60 FPS
+    ApplyResolutionAndFpsTuning(impl->preset, targetW, targetH, req.targetFps);
 
     // 4. Strictly enumerate and bind Qualcomm Hardware Encoder MFT (NEVER silent CPU fallback!)
     const GUID codecSubtype = (impl->preset.codec == VideoCodecKind::H264)
@@ -814,8 +831,12 @@ void RecorderEngine::SessionThreadMain(RecordingRequest req, void* startPromiseP
     }
 
     // 6. SetOutputType (commits pre-configured QCOM ICodecAPI settings + embeds BT.709 VUI!)
-    //    Automatically selects Level 5.0 for 1920x1200+ (exceeds L4.1's 2,228,224 MaxLumaPs!)
+    //    Exact ITU-T H.265 Table A.8 level selection:
+    //      L4.1: <= 1080p60 (2.23M px, 133.7M px/s)
+    //      L5.0: <= 1200p60 / 1440p60 / 4K30 (8.91M px, 267.4M px/s)
+    //      L5.1: 4K60 / 2880x1800@60 (8.91M px, 534.8M px/s)
     const uint64_t lumaPixels = static_cast<uint64_t>(p.width) * static_cast<uint64_t>(p.height);
+    const uint64_t lumaRate = lumaPixels * static_cast<uint64_t>(p.fps);
     ComPtr<IMFMediaType> outMt;
     MFCreateMediaType(&outMt);
     outMt->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
@@ -827,10 +848,18 @@ void RecorderEngine::SessionThreadMain(RecordingRequest req, void* startPromiseP
     outMt->SetUINT32(MF_MT_AVG_BITRATE, p.meanBitrateBps);
     if (p.codec == VideoCodecKind::H264) {
         outMt->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High);
-        outMt->SetUINT32(MF_MT_MPEG2_LEVEL, (lumaPixels <= 2228224ULL) ? eAVEncH264VLevel4_2 : eAVEncH264VLevel5_1);
+        UINT32 h264Lvl = (lumaPixels <= 2228224ULL && lumaRate <= 133693440ULL) ? eAVEncH264VLevel4_2
+                       : (lumaRate <= 267386880ULL) ? eAVEncH264VLevel5_1 : eAVEncH264VLevel5_2;
+        outMt->SetUINT32(MF_MT_MPEG2_LEVEL, h264Lvl);
     } else {
         outMt->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH265VProfile_Main_420_8);
-        outMt->SetUINT32(MF_MT_MPEG2_LEVEL, (lumaPixels <= 2228224ULL) ? eAVEncH265VLevel4_1 : eAVEncH265VLevel5);
+        UINT32 hevcLvl = eAVEncH265VLevel5_1;
+        if (lumaPixels <= 2228224ULL && lumaRate <= 133693440ULL) {
+            hevcLvl = eAVEncH265VLevel4_1;
+        } else if (lumaPixels <= 8912896ULL && lumaRate <= 267386880ULL) {
+            hevcLvl = eAVEncH265VLevel5;
+        }
+        outMt->SetUINT32(MF_MT_MPEG2_LEVEL, hevcLvl);
     }
     outMt->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
     outMt->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
@@ -883,7 +912,7 @@ void RecorderEngine::SessionThreadMain(RecordingRequest req, void* startPromiseP
     MFT_OUTPUT_STREAM_INFO osi{};
     if (SUCCEEDED(impl->mft->GetOutputStreamInfo(0, &osi))) {
         impl->mftProvidesSamples = (osi.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) != 0;
-        impl->mftOutBufSize = std::max<DWORD>(osi.cbSize, 1024 * 1024);
+        impl->mftOutBufSize = std::max<DWORD>(osi.cbSize, 4 * 1024 * 1024);
     }
 
     // Configure 1:1 D3D11 VideoProcessor (pure BT.709 RGB Full -> NV12 Studio, zero spatial blur) & 6-surface pool
@@ -919,7 +948,7 @@ void RecorderEngine::SessionThreadMain(RecordingRequest req, void* startPromiseP
         impl->muxer = std::make_unique<MkvMuxer>();
     }
 
-    std::wstring resTag = std::to_wstring(p.height) + L"p60_" + p.fileTag;
+    std::wstring resTag = std::to_wstring(p.height) + L"p" + std::to_wstring(p.fps) + L"_" + p.fileTag;
     impl->outputPath = !req.explicitOutputFile.empty()
         ? req.explicitOutputFile
         : MakeRecordingFilePath(req.outputFolder, resTag, isMp4 ? L".mp4" : L".mkv");
@@ -982,6 +1011,7 @@ void RecorderEngine::SessionThreadMain(RecordingRequest req, void* startPromiseP
         stats_.capHeight = initH;
         stats_.encWidth = p.width;
         stats_.encHeight = p.height;
+        stats_.targetFps = p.fps;
         stats_.upscalerActive = impl->useSgsr;
         stats_.outputPath = impl->outputPath;
     }

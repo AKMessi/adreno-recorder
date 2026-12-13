@@ -102,11 +102,11 @@ jobs:
 
           ### Highlights
           - **Strictly Qualcomm Adreno VPU Hardware Encoding:** Zero silent CPU fallback; binds directly to ``QCOM Hardware Encoder - HEVC`` via zero-copy ``WGC → D3D11 → IMFDXGIDeviceManager → MFT``.
-          - **Auto SR & Exclusive Fullscreen Resolution Support:** Querying physical panel native resolution lets you record **Native Panel (1920×1200)**, **1080p (1920×1080 — 16:9 zero black bars)**, or **Match Source (1:1)** even when games drop to ``1600×900``, including seamless mid-recording resolution switches.
-          - **Zero-Contention 60 FPS Smoothness:** Dedicated hardware ``ID3D11VideoProcessor`` scaling by default (sub-1% CPU, ``-1.2%`` game FPS impact), optional SGSR v1 shader checkbox for light games, 3-buffer drained WGC capture pool, and 8-surface NV12 ring buffer.
-          - **Two Tuned 60 FPS Presets:**
-            - **Ultra (Max Smooth Quality):** HEVC Main ``CQP I21/P23`` (96+ FPS VPU headroom), BT.709, AAC-LC 320 kbps
-            - **HEVC (Compact & Ultra-Smooth):** HEVC Main ``Peak VBR 24–36 Mbps`` (99–125 FPS VPU headroom), BT.709, AAC-LC 256 kbps
+          - **Display-Aware Resolutions & 30/60 FPS Presets:** Robust multi-API EDID/display capability detection unlocks **1080p (30/60)**, **Native Panel (30/60)**, **1440p (30/60 — only on ≥1440p displays)**, **4K UHD (30/60 — only on ≥4K displays)**, and **Match Source (30/60)** with automatic HEVC Level 4.1 / 5.0 / 5.1 selection, Auto SR / Exclusive Fullscreen support, and live monitor hot-plug detection.
+          - **Zero-Contention Smoothness:** Dedicated hardware ``ID3D11VideoProcessor`` scaling by default (sub-1% CPU, ``-1.2%`` game FPS impact), optional SGSR v1 shader checkbox for light games, 3-buffer drained WGC capture pool, and 8-surface NV12 ring buffer.
+          - **Auto-Scaled Quality Presets:**
+            - **Ultra (Max Smooth Quality):** HEVC Main ``CQP I21/P23`` (auto-scaled for 1440p/4K), BT.709, AAC-LC 320 kbps
+            - **HEVC (Compact & Ultra-Smooth):** HEVC Main ``Peak VBR`` (auto-scaled for 1080p/1440p/4K & 30/60 FPS), BT.709, AAC-LC 256 kbps
           - **Dual Container Support:** Record directly to crash-safe **``.mkv``** or universal **``.mp4``** (``hvc1`` + BT.709 ``colr`` + 64-bit ``co64`` + ``mp4a`` AAC-LC) + global ``Alt+F9`` start/stop hotkey.
 
           ### Checksum (``SHA256SUMS.txt``)

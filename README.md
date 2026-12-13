@@ -6,13 +6,13 @@ Lightweight, zero-bloat standalone native ARM64 gameplay & screen recorder built
 Grab the latest standalone ~470 KB native ARM64 `AdrenoRecorder.exe` + `SHA256SUMS.txt` (built directly on GitHub's `windows-11-arm` runner with static `/MT` CRT and zero external DLLs) from the **[Releases](https://github.com/AKMessi/adreno-recorder/releases)** page.
 
 ## Key Engineering Highlights
-- **Auto SR & Exclusive Fullscreen Resolution Fix (Native `1920×1200` / `1920×1080` Output)**:
-  - Queries the physical panel's native resolution via `EnumDisplaySettingsW(ENUM_REGISTRY_SETTINGS)` and `QueryDisplayConfig` so lowered game modes (e.g., `1600×900` Exclusive Fullscreen or Windows Auto SR) never lock your recording to 900p.
-  - Auto-probes `IDXGIOutputDuplication` vs `Windows.Graphics.Capture` when logical capture resolution is smaller than physical panel resolution, preferring post-Auto-SR capture whenever Windows exposes it and falling back seamlessly to WGC + GPU upscaling otherwise.
-  - Supports **3 Output Resolution Modes** (saved across launches):
-    1. **Native Panel (`1920×1200` — Full Screen)**: Always encodes at your physical panel's native resolution (HEVC Main L5.0), preserving aspect ratio with jet-black BT.709 Studio letterbox bars if a 16:9 game runs below native.
-    2. **1080p (`1920×1080` — 16:9 Zero Black Bars)**: Ideal for `1600×900` or `1280×720` 16:9 games — upscales cleanly to crisp `1920×1080` (HEVC Main L4.1) with zero top/bottom black bars.
-    3. **Match Source (1:1 Capture)**: Encodes 1:1 at the exact captured source pixels with zero scaling.
+- **Display-Aware Output Resolutions & 30/60 FPS Presets (Auto SR & Exclusive Fullscreen Safe)**:
+  - Queries each monitor's true hardware capabilities via **4 Windows display APIs** (`QueryDisplayConfig` EDID `GET_TARGET_PREFERRED_MODE`, physical active signal timing, `ENUM_REGISTRY_SETTINGS`, and `EnumDisplaySettingsExW` hardware modes, rotation-aware + live `WM_DISPLAYCHANGE` hot-plug refresh) so lowered game modes (e.g., `1600×900` Exclusive Fullscreen or Windows Auto SR) and DPI scaling never mislead resolution detection.
+  - Dynamically shows only the presets supported by the selected display (both **60 FPS** and **30 FPS** with exact 2.0-second GOP & automatic ITU-T H.265 Level 4.1 / 5.0 / 5.1 selection):
+    - **Always available:** `Native Panel (30/60 FPS)`, `1080p 1920×1080 (30/60 FPS — 16:9 zero bars)`, and `Match Source 1:1 (30/60 FPS)`.
+    - **Unlocked automatically on ≥ 1440p displays** (`2560×1440`, `2560×1600`, `2880×1800`, `2880×1920`, `2944×1840`, etc.): **`1440p (2560×1440) — 30 & 60 FPS`**.
+    - **Unlocked automatically on ≥ 4K displays** (`3840×2160`, `3840×2400`, etc.): **`4K UHD (3840×2160) — 30 & 60 FPS`** *(4K30 runs locked on all Snapdragon X Plus/Elite SKUs; 4K60 targets higher-clocked Snapdragon X Elite VPU SKUs)*.
+  - Auto-probes `IDXGIOutputDuplication` vs `Windows.Graphics.Capture` when logical capture resolution is smaller than physical panel resolution, preferring post-Auto-SR capture whenever Windows exposes it.
 - **Zero-Contention Hardware Video Scaling (+ Optional SGSR v1)**:
   - Uses Adreno's dedicated hardware `ID3D11VideoProcessor` (`OPTIMAL_QUALITY`) by default — stays under `13.5 ms` max latency even when a 3D game pins the Adreno X1-45 GPU at 100%, with minimal game FPS impact (`-1.2%`) and `1/255` BT.709 color accuracy.
   - Optional **SGSR v1 Sharp Upscale** checkbox (off by default, precompiled into static DXBC bytecode with zero `d3dcompiler_47.dll`) is available for lightweight/2D games where 3D GPU headroom is abundant.
@@ -26,13 +26,13 @@ Grab the latest standalone ~470 KB native ARM64 `AdrenoRecorder.exe` + `SHA256SU
   - **MKV (`.mkv` — Crash-Safe Streaming):** Streams clusters incrementally to disk using unknown-size EBML while open and flushes every completed 2-second keyframe cluster, back-patching `Cues`, `SeekHead`, and `Duration` on clean stop.
   - **MP4 (`.mp4` — Universal Compatibility):** Native ISO/IEC 14496-12/15 muxer with `hvc1`/`avc1` + `colr(nclx BT.709)` + `pasp(1:1)`, exact 90 kHz timestamps, 64-bit `mdat`/`co64` (>4 GB safe), and `mp4a`/`esds` AAC-LC — ready to drop directly into Premiere Pro, DaVinci Resolve, CapCut, QuickTime, Discord, and mobile devices without remuxing.
 
-## Empirically Tuned Presets (60 FPS)
-1. **60 FPS — Ultra (Max Smooth Quality)**: `QCOM Hardware Encoder - HEVC` Main (auto L4.1/L5.0), CQP mode (`FrameTypeQP = I21 / P23`, **96+ FPS VPU headroom** even on noisy desert gameplay, 41.2 dB PSNR / 0.968 SSIM), `QualityVsSpeed = 100`, GOP 120 (2s), BT.709 Studio (`tv/bt709/bt709/bt709`), **AAC-LC 320 kbps**.
-2. **60 FPS — HEVC (Compact & Ultra-Smooth)**: `QCOM Hardware Encoder - HEVC` Main (auto L4.1/L5.0), Peak-Constrained VBR (`24–36 Mbps`, **99–125 FPS VPU headroom**), `QualityVsSpeed = 100`, GOP 120 (2s), BT.709 Studio, **AAC-LC 256 kbps**. Strictly capped bitrate for compact files and effortless playback on any device.
+## Empirically Tuned Quality Presets (Auto-Scaled for 1080p/1440p/4K & 30/60 FPS)
+1. **Ultra — Max Smooth Quality**: `QCOM Hardware Encoder - HEVC` Main (auto L4.1/L5.0/L5.1), CQP (`I21/P23` up to `1440p60`, `I22/P24` at `4K30`, Peak VBR `65–90 Mbps` at `4K60`), exact 2-second GOP (`60` @ 30 FPS / `120` @ 60 FPS), BT.709 Studio (`tv/bt709/bt709/bt709`), **AAC-LC 320 kbps**.
+2. **HEVC — Compact & Ultra-Smooth**: `QCOM Hardware Encoder - HEVC` Main (auto L4.1/L5.0/L5.1), Peak-Constrained VBR auto-scaled cleanly by resolution & FPS (`14–22 Mbps` @ 1080p30, `24–36 Mbps` @ 1080p60, `22–34 Mbps` @ 1440p30, `36–52 Mbps` @ 1440p60, `36–52 Mbps` @ 4K30, `55–78 Mbps` @ 4K60), BT.709 Studio, **AAC-LC 256 kbps**.
 
 ## Controls & Hotkeys
 - **Start / Stop Recording**: `Alt + F9` (global hotkey) or the primary button
-- **Output Resolution**: `Native Panel (1920×1200)`, `1080p (1920×1080 — 16:9 Zero Black Bars)`, or `Match Source (1:1)`
+- **Output Resolution & Frame Rate**: Dynamically populated from EDID/display capabilities (`Native Panel`, `1080p`, gated `1440p`, gated `4K UHD`, and `Match Source` at **30 or 60 FPS**, live hot-plug refresh)
 - **Output Format**: `MKV (.mkv — Crash-Safe Streaming)` or `MP4 (.mp4 — Universal Compatibility)` (remembered across launches)
 - **Capture Source**: Monitor (shows both active & panel native resolution when lowered) or individual game/application window (+ Refresh)
 - **Live Telemetry Card**: Displays active encoder, `Cap W×H → Enc W×H [WGC + HW Scale]` / `[WGC + SGSR v1]` (or `1:1`), live FPS, dropped frames, bitrate, elapsed time, and file size

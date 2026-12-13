@@ -11,6 +11,18 @@
 #include <thread>
 #include <vector>
 
+struct DisplayCaps {
+    uint32_t currentWidth = 0;   // Current active logical desktop width (rcMonitor)
+    uint32_t currentHeight = 0;  // Current active logical desktop height
+    uint32_t nativeWidth = 0;    // Physical panel native width (EDID preferred / QDC active / Registry)
+    uint32_t nativeHeight = 0;   // Physical panel native height
+    uint32_t maxWidth = 0;       // Max genuine hardware display width (EDID / enumerated driver modes)
+    uint32_t maxHeight = 0;      // Max genuine hardware display height
+    uint32_t maxRefreshHz = 60;  // Highest hardware refresh rate reported by display driver
+    bool supports1440p = false;  // True iff maxLong >= 2560 && maxShort >= 1440
+    bool supports4K = false;     // True iff maxLong >= 3840 && maxShort >= 2160
+};
+
 struct CaptureSource {
     bool isMonitor = true;
     HMONITOR hMonitor = nullptr;
@@ -19,10 +31,16 @@ struct CaptureSource {
     std::wstring label;
     uint32_t width = 0;        // Current active logical/client width
     uint32_t height = 0;       // Current active logical/client height
-    uint32_t nativeWidth = 0;  // Physical panel native width (ENUM_REGISTRY_SETTINGS / QueryDisplayConfig)
-    uint32_t nativeHeight = 0; // Physical panel native height
+    uint32_t nativeWidth = 0;  // Physical panel native width (synced with displayCaps.nativeWidth)
+    uint32_t nativeHeight = 0; // Physical panel native height (synced with displayCaps.nativeHeight)
+    DisplayCaps displayCaps{}; // Full multi-API display capability summary for this monitor / window's monitor
     int syntheticTestMode = 0; // CLI self-test only: 0=real WGC/DXGI, 1=1600x900 GPU source, 2=1920x1200->1600x900->1920x1200 switch
 };
+
+// Queries complete display capabilities (EDID preferred mode, QDC active signal, Registry mode,
+// and EnumDisplaySettingsEx hardware modes) so 1440p/4K support is detected reliably even under
+// DPI scaling, Exclusive Fullscreen, or Windows Auto SR.
+bool QueryMonitorDisplayCaps(HMONITOR hMon, DisplayCaps& outCaps);
 
 // Queries the physical panel native resolution for a monitor (unaffected by Exclusive Fullscreen / Auto SR).
 bool QueryMonitorNativeResolution(HMONITOR hMon, uint32_t& outW, uint32_t& outH);

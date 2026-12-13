@@ -21,6 +21,7 @@ struct RecordingStats {
     uint32_t capHeight = 0;
     uint32_t encWidth = 0;
     uint32_t encHeight = 0;
+    uint32_t targetFps = 60;
     bool upscalerActive = false; // True when SGSR v1 GPU upscaler is engaged
     double liveFps = 0.0;
     uint64_t encodedFrames = 0;
@@ -35,8 +36,10 @@ struct RecordingStats {
 struct RecordingRequest {
     PresetId preset = PresetId::Ultra;
     OutputResolutionMode resolutionMode = OutputResolutionMode::NativePanel;
+    uint32_t targetFps = 60; // 30 or 60
     ContainerFormat containerFormat = ContainerFormat::Mkv;
     bool enableSgsrUpscaler = false; // Default OFF: zero-contention HW VideoProcessor avoids 3D shader stalls in AAA games
+    bool allowUnsupportedResolutionForTest = false; // CLI test-only override to benchmark 1440p/4K VPU on 1080p/1200p displays
     CaptureSource source{};
     bool captureSystemAudio = true;
     std::wstring outputFolder;

@@ -67,6 +67,7 @@ constexpr int kIdHwBanner      = 1011;
 constexpr int kIdResCombo      = 1012;
 constexpr int kIdSgsrCheck     = 1013;
 constexpr int kIdFormatCombo   = 1014;
+constexpr int kIdDisplayCaps   = 1015;
 
 constexpr int kHotkeyToggleRec = 1;
 constexpr UINT_PTR kTimerStats = 1;
@@ -77,6 +78,7 @@ struct AppState {
     HWND cbPreset = nullptr;
     HWND lblPresetDesc = nullptr;
     HWND cbRes = nullptr;
+    HWND lblDisplayCaps = nullptr;
     HWND chkSgsr = nullptr;
     HWND cbSource = nullptr;
     HWND btnRefresh = nullptr;
@@ -104,6 +106,7 @@ struct AppState {
     int S(int px) const { return MulDiv(px, static_cast<int>(dpi), 96); }
 
     std::vector<CaptureSource> sources;
+    std::vector<OutputPresetOption> outputPresets;
     std::wstring outputFolder;
     bool lowDiskSpace = false;
     double freeDiskGB = 0.0;
@@ -162,32 +165,55 @@ void UpdatePresetDescription(AppState* app) {
     SetWindowTextW(app->lblPresetDesc, cfg.shortDesc.c_str());
 }
 
-void UpdateResolutionComboLabels(AppState* app, int forceSelect = -1) {
+void UpdateResolutionComboLabels(AppState* app, int forceMode = -1, uint32_t forceFps = 0) {
     if (!app->cbRes) return;
-    int curSel = forceSelect;
-    if (curSel < 0) {
-        curSel = static_cast<int>(SendMessageW(app->cbRes, CB_GETCURSEL, 0, 0));
-    }
-    if (curSel < 0 || curSel > 2) curSel = 0;
 
-    uint32_t natW = 1920, natH = 1200;
+    OutputResolutionMode desiredMode = OutputResolutionMode::NativePanel;
+    uint32_t desiredFps = 60;
+    if (forceMode >= 0) {
+        desiredMode = static_cast<OutputResolutionMode>(forceMode);
+        desiredFps = (forceFps == 30) ? 30u : 60u;
+    } else {
+        int curSel = static_cast<int>(SendMessageW(app->cbRes, CB_GETCURSEL, 0, 0));
+        if (curSel >= 0 && curSel < static_cast<int>(app->outputPresets.size())) {
+            desiredMode = app->outputPresets[curSel].mode;
+            desiredFps = app->outputPresets[curSel].fps;
+        }
+    }
+
+    DisplayCaps caps{};
     uint32_t srcW = 1920, srcH = 1200;
     int srcIdx = static_cast<int>(SendMessageW(app->cbSource, CB_GETCURSEL, 0, 0));
     if (srcIdx >= 0 && srcIdx < static_cast<int>(app->sources.size())) {
         const auto& s = app->sources[srcIdx];
-        if (s.nativeWidth > 0 && s.nativeHeight > 0) { natW = s.nativeWidth; natH = s.nativeHeight; }
+        caps = s.displayCaps;
+        if (caps.nativeWidth == 0 && s.nativeWidth > 0) { caps.nativeWidth = s.nativeWidth; caps.nativeHeight = s.nativeHeight; }
         if (s.width > 0 && s.height > 0) { srcW = s.width; srcH = s.height; }
     }
 
-    std::wstring opt0 = L"Native Panel (" + std::to_wstring(natW) + L"×" + std::to_wstring(natH) + L" — Full Screen)";
-    std::wstring opt1 = L"1080p (1920×1080 — 16:9 Zero Black Bars)";
-    std::wstring opt2 = L"Match Source (1:1 Capture — " + std::to_wstring(srcW) + L"×" + std::to_wstring(srcH) + L")";
+    app->outputPresets = BuildAvailableOutputPresets(caps, srcW, srcH);
 
     SendMessageW(app->cbRes, CB_RESETCONTENT, 0, 0);
-    SendMessageW(app->cbRes, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(opt0.c_str()));
-    SendMessageW(app->cbRes, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(opt1.c_str()));
-    SendMessageW(app->cbRes, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(opt2.c_str()));
-    SendMessageW(app->cbRes, CB_SETCURSEL, curSel, 0);
+    int selectIdx = -1;
+    int fallbackFpsIdx = 0;
+    for (int i = 0; i < static_cast<int>(app->outputPresets.size()); ++i) {
+        const auto& opt = app->outputPresets[i];
+        SendMessageW(app->cbRes, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(opt.label.c_str()));
+        if (opt.mode == desiredMode && opt.fps == desiredFps) {
+            selectIdx = i;
+        }
+        if (opt.mode == OutputResolutionMode::NativePanel && opt.fps == desiredFps) {
+            fallbackFpsIdx = i;
+        }
+    }
+    if (selectIdx < 0) selectIdx = fallbackFpsIdx;
+    if (!app->outputPresets.empty()) {
+        SendMessageW(app->cbRes, CB_SETCURSEL, selectIdx, 0);
+    }
+    if (app->lblDisplayCaps) {
+        std::wstring summary = FormatDisplayCapsSummary(caps);
+        SetWindowTextW(app->lblDisplayCaps, summary.c_str());
+    }
 }
 
 void PopulateSources(AppState* app, bool preserveSelection) {
@@ -249,12 +275,18 @@ void ToggleRecording(AppState* app) {
 
     int presetIdx = static_cast<int>(SendMessageW(app->cbPreset, CB_GETCURSEL, 0, 0));
     int resIdx = static_cast<int>(SendMessageW(app->cbRes, CB_GETCURSEL, 0, 0));
-    if (resIdx < 0 || resIdx > 2) resIdx = 0;
+    OutputResolutionMode chosenMode = OutputResolutionMode::NativePanel;
+    uint32_t chosenFps = 60;
+    if (resIdx >= 0 && resIdx < static_cast<int>(app->outputPresets.size())) {
+        chosenMode = app->outputPresets[resIdx].mode;
+        chosenFps = app->outputPresets[resIdx].fps;
+    }
     int fmtIdx = static_cast<int>(SendMessageW(app->cbFormat, CB_GETCURSEL, 0, 0));
 
     RecordingRequest req{};
     req.preset = (presetIdx == 1) ? PresetId::Hevc : PresetId::Ultra;
-    req.resolutionMode = static_cast<OutputResolutionMode>(resIdx);
+    req.resolutionMode = chosenMode;
+    req.targetFps = chosenFps;
     req.containerFormat = (fmtIdx == 1) ? ContainerFormat::Mp4 : ContainerFormat::Mkv;
     req.enableSgsrUpscaler = (SendMessageW(app->chkSgsr, BM_GETCHECK, 0, 0) == BST_CHECKED);
     req.source = app->sources[srcIdx];
@@ -365,16 +397,17 @@ void PaintStatusCard(AppState* app, HDC hdc) {
         }
         std::wstring methodW = Utf8ToWide(st.captureMethod);
         std::wstring fmtW = (st.containerFormat == ContainerFormat::Mp4) ? L"MP4" : L"MKV";
+        std::wstring fpsTag = L"@" + std::to_wstring(st.targetFps > 0 ? st.targetFps : 60u);
         if (st.capWidth > 0 && st.capHeight > 0 && st.encWidth > 0 && st.encHeight > 0 &&
             (st.capWidth != st.encWidth || st.capHeight != st.encHeight)) {
             std::wstring scalerTag = st.upscalerActive ? L" + SGSR v1" : L" + HW Scale";
             headerText = L"REC " + fmtW + L"  •  " + shortMft +
                          L"  •  " + std::to_wstring(st.capWidth) + L"×" + std::to_wstring(st.capHeight) +
-                         L" → " + std::to_wstring(st.encWidth) + L"×" + std::to_wstring(st.encHeight) +
+                         L"→" + std::to_wstring(st.encWidth) + L"×" + std::to_wstring(st.encHeight) + fpsTag +
                          L"  [" + methodW + scalerTag + L"]";
         } else {
             std::wstring resTag = (st.encWidth > 0 && st.encHeight > 0)
-                ? (L"  •  " + std::to_wstring(st.encWidth) + L"×" + std::to_wstring(st.encHeight) + L" (1:1)")
+                ? (L"  •  " + std::to_wstring(st.encWidth) + L"×" + std::to_wstring(st.encHeight) + fpsTag + L" (1:1)")
                 : L"";
             headerText = L"REC " + fmtW + L"  •  " + shortMft + resTag + L"  [" + methodW + L"]";
         }
@@ -506,7 +539,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         int y = app->S(14);
 
         auto mkLabel = [&](const wchar_t* text, int x, int ly, int w, int h, HFONT f, int id = 0) {
-            HWND lbl = CreateWindowExW(0, L"STATIC", text, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_ENDELLIPSIS,
+            HWND lbl = CreateWindowExW(0, L"STATIC", text, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_ENDELLIPSIS | SS_NOPREFIX,
                                        x, ly, w, h, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), nullptr, nullptr);
             SendMessageW(lbl, WM_SETFONT, reinterpret_cast<WPARAM>(f), TRUE);
             return lbl;
@@ -540,15 +573,18 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         UpdatePresetDescription(app);
         y += app->S(24);
 
-        // 2. Output Resolution Mode (fixes Auto SR / 1600x900 Exclusive Fullscreen capture!)
-        mkLabel(L"OUTPUT RESOLUTION (AUTO SR / FULLSCREEN UPSCALE)", pad, y, cw, app->S(16), app->fontSmall);
+        // 2. Output Resolution & Frame Rate (dynamically gated by EDID / display hardware support!)
+        mkLabel(L"OUTPUT RESOLUTION & FRAME RATE", pad, y, cw, app->S(16), app->fontSmall);
         y += app->S(18);
         app->cbRes = CreateWindowExW(0, WC_COMBOBOXW, L"",
             WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-            pad, y, cw, app->S(120), hwnd, asMenu(kIdResCombo), nullptr, nullptr);
+            pad, y, cw, app->S(220), hwnd, asMenu(kIdResCombo), nullptr, nullptr);
         SendMessageW(app->cbRes, WM_SETFONT, reinterpret_cast<WPARAM>(app->fontUi), TRUE);
         SetWindowTheme(app->cbRes, L"DarkMode_CFD", nullptr);
-        y += app->S(28);
+        y += app->S(26);
+
+        app->lblDisplayCaps = mkLabel(L"", pad, y, cw, app->S(16), app->fontSmall, kIdDisplayCaps);
+        y += app->S(20);
 
         app->chkSgsr = CreateWindowExW(0, L"BUTTON",
             L"SGSR v1 Sharp Upscale  (Light Games Only — Off = Zero-Lag HW Scaler)",
@@ -647,8 +683,11 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 
         PopulateSources(app, false);
         DWORD savedResMode = 0;
+        DWORD savedFps = 60;
         LoadRegDword(L"ResolutionMode", savedResMode);
-        UpdateResolutionComboLabels(app, (savedResMode <= 2) ? static_cast<int>(savedResMode) : 0);
+        LoadRegDword(L"TargetFps", savedFps);
+        UpdateResolutionComboLabels(app, (savedResMode <= 4) ? static_cast<int>(savedResMode) : 0,
+                                    (savedFps == 30) ? 30u : 60u);
 
         // Global Alt+F9 start/stop hotkey
         app->hotkeyRegistered = RegisterHotKey(hwnd, kHotkeyToggleRec, MOD_ALT | MOD_NOREPEAT, VK_F9) != 0;
@@ -667,7 +706,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             UpdatePresetDescription(app);
         } else if (id == kIdResCombo && code == CBN_SELCHANGE) {
             int sel = static_cast<int>(SendMessageW(app->cbRes, CB_GETCURSEL, 0, 0));
-            SaveRegDword(L"ResolutionMode", static_cast<DWORD>((sel >= 0 && sel <= 2) ? sel : 0));
+            if (sel >= 0 && sel < static_cast<int>(app->outputPresets.size())) {
+                SaveRegDword(L"ResolutionMode", static_cast<DWORD>(app->outputPresets[sel].mode));
+                SaveRegDword(L"TargetFps", static_cast<DWORD>(app->outputPresets[sel].fps));
+            }
         } else if (id == kIdSgsrCheck && code == BN_CLICKED) {
             bool chk = (SendMessageW(app->chkSgsr, BM_GETCHECK, 0, 0) == BST_CHECKED);
             SaveRegDword(L"EnableSgsr", chk ? 1u : 0u);
@@ -692,6 +734,12 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         }
         return 0;
     }
+
+    case WM_DISPLAYCHANGE:
+        if (!app->engine.IsRecording()) {
+            PopulateSources(app, true);
+        }
+        return 0;
 
     case WM_HOTKEY:
         if (wParam == kHotkeyToggleRec) {
@@ -817,8 +865,11 @@ int RunCliSelfTest(int argc, LPWSTR* argv) {
 
     PresetId preset = PresetId::Ultra;
     OutputResolutionMode resMode = OutputResolutionMode::NativePanel;
+    uint32_t targetFps = 60;
     ContainerFormat containerFmt = ContainerFormat::Mkv;
     bool enableSgsr = false;
+    bool forceRes = false;
+    bool dumpCapsOnly = false;
     int seconds = 8;
     bool captureAudio = true;
     int simCapMode = 0;
@@ -832,11 +883,20 @@ int RunCliSelfTest(int argc, LPWSTR* argv) {
             std::wstring val = argv[++i];
             if (val == L"hevc" || val == L"HEVC") preset = PresetId::Hevc;
             else preset = PresetId::Ultra;
+        } else if (arg == L"--dump-display-caps") {
+            dumpCapsOnly = true;
         } else if (arg == L"--res" && i + 1 < argc) {
             std::wstring val = argv[++i];
             if (val == L"1080p" || val == L"1080") resMode = OutputResolutionMode::Fixed1080p;
+            else if (val == L"1440p" || val == L"1440") resMode = OutputResolutionMode::Fixed1440p;
+            else if (val == L"4k" || val == L"4K" || val == L"2160p") resMode = OutputResolutionMode::Fixed4K;
             else if (val == L"match" || val == L"source") resMode = OutputResolutionMode::MatchSource;
             else resMode = OutputResolutionMode::NativePanel;
+        } else if (arg == L"--fps" && i + 1 < argc) {
+            int f = _wtoi(argv[++i]);
+            targetFps = (f <= 30) ? 30u : 60u;
+        } else if (arg == L"--force-res") {
+            forceRes = true;
         } else if (arg == L"--format" && i + 1 < argc) {
             std::wstring val = argv[++i];
             if (val == L"mp4" || val == L"MP4") containerFmt = ContainerFormat::Mp4;
@@ -871,6 +931,43 @@ int RunCliSelfTest(int argc, LPWSTR* argv) {
         return 2;
     }
 
+    if (dumpCapsOnly) {
+        for (const auto& s : sources) {
+            if (!s.isMonitor) continue;
+            const auto& c = s.displayCaps;
+            printf("MONITOR: %s | cur=%ux%u native=%ux%u max=%ux%u @%uHz | 1440p=%d 4K=%d\n",
+                   WideToUtf8(s.label).c_str(), c.currentWidth, c.currentHeight,
+                   c.nativeWidth, c.nativeHeight, c.maxWidth, c.maxHeight, c.maxRefreshHz,
+                   c.supports1440p ? 1 : 0, c.supports4K ? 1 : 0);
+            auto opts = BuildAvailableOutputPresets(c, s.width, s.height);
+            printf("  AVAILABLE_PRESETS (%zu):", opts.size());
+            for (const auto& o : opts) printf(" [%s]", WideToUtf8(o.label).c_str());
+            printf("\n");
+        }
+        // Also self-verify gating logic across 1200p, 1440p, 2880x1800, and 4K profiles
+        struct SimProf { const char* name; uint32_t w, h; };
+        SimProf profs[] = {{"1200p", 1920, 1200}, {"1440p", 2560, 1440}, {"3K_OLED", 2880, 1800}, {"4K_UHD", 3840, 2160}};
+        for (const auto& sp : profs) {
+            DisplayCaps dc{};
+            dc.currentWidth = dc.nativeWidth = dc.maxWidth = sp.w;
+            dc.currentHeight = dc.nativeHeight = dc.maxHeight = sp.h;
+            dc.maxRefreshHz = 120;
+            dc.supports1440p = (std::max(sp.w, sp.h) >= 2560 && std::min(sp.w, sp.h) >= 1440);
+            dc.supports4K    = (std::max(sp.w, sp.h) >= 3840 && std::min(sp.w, sp.h) >= 2160);
+            auto opts = BuildAvailableOutputPresets(dc, sp.w, sp.h);
+            bool has1440 = false, has4K = false;
+            for (const auto& o : opts) {
+                if (o.mode == OutputResolutionMode::Fixed1440p) has1440 = true;
+                if (o.mode == OutputResolutionMode::Fixed4K) has4K = true;
+            }
+            printf("GATING_CHECK %-7s (%ux%u): presets=%zu has1440p=%d has4K=%d | summary=\"%s\"\n",
+                   sp.name, sp.w, sp.h, opts.size(), has1440 ? 1 : 0, has4K ? 1 : 0,
+                   WideToUtf8(FormatDisplayCapsSummary(dc)).c_str());
+        }
+        fflush(stdout);
+        return 0;
+    }
+
     CaptureSource chosenSrc = sources[0]; // Primary monitor by default
     if (!windowTitleSubstr.empty()) {
         auto toLower = [](std::wstring s) {
@@ -897,8 +994,10 @@ int RunCliSelfTest(int argc, LPWSTR* argv) {
     RecordingRequest req{};
     req.preset = preset;
     req.resolutionMode = resMode;
+    req.targetFps = targetFps;
     req.containerFormat = containerFmt;
     req.enableSgsrUpscaler = enableSgsr;
+    req.allowUnsupportedResolutionForTest = forceRes;
     req.source = chosenSrc;
     req.source.syntheticTestMode = simCapMode;
     req.captureSystemAudio = captureAudio;
@@ -907,12 +1006,15 @@ int RunCliSelfTest(int argc, LPWSTR* argv) {
 
     auto pCfg = GetPresetConfig(preset);
     const char* resModeStr = (resMode == OutputResolutionMode::Fixed1080p) ? "1080p" :
+                             (resMode == OutputResolutionMode::Fixed1440p) ? "1440p" :
+                             (resMode == OutputResolutionMode::Fixed4K) ? "4k" :
                              (resMode == OutputResolutionMode::MatchSource) ? "match" : "native";
     const char* fmtStr = (containerFmt == ContainerFormat::Mp4) ? "mp4" : "mkv";
-    printf("CLI_TEST_START: preset=%s format=%s res_mode=%s source=%s src_cur=%ux%u src_native=%ux%u audio=%d duration=%ds\n",
+    printf("CLI_TEST_START: preset=%s format=%s res_mode=%s target_fps=%u source=%s src_cur=%ux%u src_native=%ux%u audio=%d duration=%ds\n",
            WideToUtf8(pCfg.uiName).c_str(),
            fmtStr,
            resModeStr,
+           targetFps,
            WideToUtf8(req.source.label).c_str(),
            req.source.width, req.source.height,
            req.source.nativeWidth, req.source.nativeHeight,
@@ -999,7 +1101,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     bool isCliTest = false;
     for (int i = 1; i < argc; ++i) {
-        if (wcscmp(argv[i], L"--test-record") == 0) {
+        if (wcscmp(argv[i], L"--test-record") == 0 || wcscmp(argv[i], L"--dump-display-caps") == 0) {
             isCliTest = true;
             break;
         }
@@ -1032,7 +1134,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
 
     UINT sysDpi = GetDpiForSystem();
     auto sDpi = [&](int px) { return MulDiv(px, static_cast<int>(sysDpi), 96); };
-    RECT wr = {0, 0, sDpi(540), sDpi(536)};
+    RECT wr = {0, 0, sDpi(540), sDpi(554)};
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
     AdjustWindowRectExForDpi(&wr, style, FALSE, 0, sysDpi);
 

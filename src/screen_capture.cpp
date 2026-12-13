@@ -28,31 +28,54 @@ struct __declspec(uuid("A9B3D012-3DF2-4EE3-B8D1-8695F457D3C1")) IDirect3DDxgiInt
 };
 
 // ============================================================
-// Physical Panel Native Resolution Query (Auto SR / Fullscreen safe)
+// Multi-API Display Capability & Physical Native Panel Query
+// (Unaffected by DPI scaling, Exclusive Fullscreen, or Auto SR)
 // ============================================================
-bool QueryMonitorNativeResolution(HMONITOR hMon, uint32_t& outW, uint32_t& outH) {
-    outW = 0;
-    outH = 0;
+bool QueryMonitorDisplayCaps(HMONITOR hMon, DisplayCaps& outCaps) {
+    outCaps = {};
     if (!hMon) return false;
 
     MONITORINFOEXW mi{};
     mi.cbSize = sizeof(mi);
     if (!GetMonitorInfoW(hMon, &mi)) return false;
 
-    uint32_t curW = static_cast<uint32_t>(std::max<LONG>(0, mi.rcMonitor.right - mi.rcMonitor.left));
-    uint32_t curH = static_cast<uint32_t>(std::max<LONG>(0, mi.rcMonitor.bottom - mi.rcMonitor.top));
+    const uint32_t curW = static_cast<uint32_t>(std::max<LONG>(0, mi.rcMonitor.right - mi.rcMonitor.left));
+    const uint32_t curH = static_cast<uint32_t>(std::max<LONG>(0, mi.rcMonitor.bottom - mi.rcMonitor.top));
+    outCaps.currentWidth = curW;
+    outCaps.currentHeight = curH;
 
     // 1. Persisted desktop registry mode (unaffected by Exclusive Fullscreen CDS_FULLSCREEN or Auto SR)
-    uint32_t regW = 0, regH = 0;
+    uint32_t regW = 0, regH = 0, regHz = 0;
     DEVMODEW regDm{};
     regDm.dmSize = sizeof(regDm);
     if (EnumDisplaySettingsW(mi.szDevice, ENUM_REGISTRY_SETTINGS, &regDm) &&
         regDm.dmPelsWidth > 0 && regDm.dmPelsHeight > 0) {
         regW = regDm.dmPelsWidth;
         regH = regDm.dmPelsHeight;
+        regHz = regDm.dmDisplayFrequency;
     }
 
-    // 2. Physical panel active timing from QueryDisplayConfig (unaffected even if logical mode was lowered)
+    // 2. Hardware display modes exposed by the display driver for this output
+    uint32_t enumMaxW = 0, enumMaxH = 0, maxHz = regHz;
+    DEVMODEW modeDm{};
+    modeDm.dmSize = sizeof(modeDm);
+    for (DWORD modeIdx = 0; EnumDisplaySettingsExW(mi.szDevice, modeIdx, &modeDm, 0); ++modeIdx) {
+        if (modeDm.dmPelsWidth >= 640 && modeDm.dmPelsHeight >= 480 &&
+            modeDm.dmPelsWidth <= 7680 && modeDm.dmPelsHeight <= 4320) {
+            if (static_cast<uint64_t>(modeDm.dmPelsWidth) * modeDm.dmPelsHeight >
+                static_cast<uint64_t>(enumMaxW) * enumMaxH) {
+                enumMaxW = modeDm.dmPelsWidth;
+                enumMaxH = modeDm.dmPelsHeight;
+            }
+            if (modeDm.dmDisplayFrequency > maxHz && modeDm.dmDisplayFrequency <= 480) {
+                maxHz = modeDm.dmDisplayFrequency;
+            }
+        }
+        modeDm.dmSize = sizeof(modeDm);
+    }
+
+    // 3. QueryDisplayConfig: EDID TargetPreferredMode + Physical Active Signal Timing (rotation-aware)
+    uint32_t edidW = 0, edidH = 0;
     uint32_t qdcW = 0, qdcH = 0;
     UINT32 numPaths = 0, numModes = 0;
     if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &numPaths, &numModes) == ERROR_SUCCESS &&
@@ -69,14 +92,29 @@ bool QueryMonitorNativeResolution(HMONITOR hMon, uint32_t& outW, uint32_t& outH)
                 srcName.header.id = paths[i].sourceInfo.id;
                 if (DisplayConfigGetDeviceInfo(&srcName.header) == ERROR_SUCCESS &&
                     wcscmp(srcName.viewGdiDeviceName, mi.szDevice) == 0) {
+                    const auto rot = paths[i].targetInfo.rotation;
+                    const bool rotated = (rot == DISPLAYCONFIG_ROTATION_ROTATE90 ||
+                                          rot == DISPLAYCONFIG_ROTATION_ROTATE270);
+
+                    // Monitor's EDID preferred native mode (authoritative even if desktop was lowered!)
+                    DISPLAYCONFIG_TARGET_PREFERRED_MODE pref{};
+                    pref.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_PREFERRED_MODE;
+                    pref.header.size = sizeof(pref);
+                    pref.header.adapterId = paths[i].targetInfo.adapterId;
+                    pref.header.id = paths[i].targetInfo.id;
+                    if (DisplayConfigGetDeviceInfo(&pref.header) == ERROR_SUCCESS &&
+                        pref.width > 0 && pref.height > 0) {
+                        edidW = pref.width;
+                        edidH = pref.height;
+                        if (rotated) std::swap(edidW, edidH);
+                    }
+
+                    // Physical active timing sent to panel
                     UINT32 tIdx = paths[i].targetInfo.modeInfoIdx;
                     if (tIdx < numModes && modes[tIdx].infoType == DISPLAYCONFIG_MODE_INFO_TYPE_TARGET) {
                         uint32_t aw = modes[tIdx].targetMode.targetVideoSignalInfo.activeSize.cx;
                         uint32_t ah = modes[tIdx].targetMode.targetVideoSignalInfo.activeSize.cy;
-                        auto rot = paths[i].targetInfo.rotation;
-                        if (rot == DISPLAYCONFIG_ROTATION_ROTATE90 || rot == DISPLAYCONFIG_ROTATION_ROTATE270) {
-                            std::swap(aw, ah);
-                        }
+                        if (rotated) std::swap(aw, ah);
                         if (aw > 0 && ah > 0) {
                             qdcW = aw;
                             qdcH = ah;
@@ -88,23 +126,60 @@ bool QueryMonitorNativeResolution(HMONITOR hMon, uint32_t& outW, uint32_t& outH)
         }
     }
 
-    // Prefer ENUM_REGISTRY_SETTINGS unless physical panel active signal is strictly larger (within 4K)
-    uint64_t regArea = static_cast<uint64_t>(regW) * regH;
-    uint64_t qdcArea = static_cast<uint64_t>(qdcW) * qdcH;
-    if (qdcArea > regArea && qdcW <= 3840 && qdcH <= 2160) {
-        outW = qdcW;
-        outH = qdcH;
-    } else if (regArea > 0) {
-        outW = regW;
-        outH = regH;
-    } else if (qdcArea > 0) {
-        outW = qdcW;
-        outH = qdcH;
+    // Physical panel native resolution: prefer EDID preferred mode, then max(QDC active, Registry), else current
+    auto pickLarger = [](uint32_t& bw, uint32_t& bh, uint32_t cw, uint32_t ch, uint32_t maxAllowedW, uint32_t maxAllowedH) {
+        if (cw > 0 && ch > 0 && cw <= maxAllowedW && ch <= maxAllowedH &&
+            static_cast<uint64_t>(cw) * ch > static_cast<uint64_t>(bw) * bh) {
+            bw = cw;
+            bh = ch;
+        }
+    };
+
+    uint32_t natW = 0, natH = 0;
+    if (edidW > 0 && edidH > 0 && edidW <= 7680 && edidH <= 4320) {
+        natW = edidW;
+        natH = edidH;
     } else {
-        outW = curW;
-        outH = curH;
+        pickLarger(natW, natH, regW, regH, 7680, 4320);
+        pickLarger(natW, natH, qdcW, qdcH, 7680, 4320);
+        if (natW == 0 || natH == 0) {
+            natW = curW;
+            natH = curH;
+        }
     }
-    return (outW > 0 && outH > 0);
+
+    // Maximum genuine hardware capability across EDID, QDC active, Registry, driver modes, and current
+    uint32_t maxW = natW, maxH = natH;
+    pickLarger(maxW, maxH, edidW, edidH, 7680, 4320);
+    pickLarger(maxW, maxH, qdcW, qdcH, 7680, 4320);
+    pickLarger(maxW, maxH, regW, regH, 7680, 4320);
+    pickLarger(maxW, maxH, enumMaxW, enumMaxH, 7680, 4320);
+    pickLarger(maxW, maxH, curW, curH, 7680, 4320);
+
+    outCaps.nativeWidth = natW;
+    outCaps.nativeHeight = natH;
+    outCaps.maxWidth = maxW;
+    outCaps.maxHeight = maxH;
+    outCaps.maxRefreshHz = (maxHz >= 24) ? maxHz : 60u;
+
+    // Orientation-independent 1440p / 4K capability gates (handles 16:9, 16:10, 3:2, ultrawide, portrait)
+    const uint32_t maxLong = std::max(maxW, maxH);
+    const uint32_t maxShort = std::min(maxW, maxH);
+    outCaps.supports1440p = (maxLong >= 2560 && maxShort >= 1440);
+    outCaps.supports4K    = (maxLong >= 3840 && maxShort >= 2160);
+    return (outCaps.nativeWidth > 0 && outCaps.nativeHeight > 0);
+}
+
+bool QueryMonitorNativeResolution(HMONITOR hMon, uint32_t& outW, uint32_t& outH) {
+    DisplayCaps caps{};
+    if (!QueryMonitorDisplayCaps(hMon, caps)) {
+        outW = 0;
+        outH = 0;
+        return false;
+    }
+    outW = caps.nativeWidth;
+    outH = caps.nativeHeight;
+    return true;
 }
 
 // ============================================================
@@ -123,16 +198,21 @@ BOOL CALLBACK MonitorEnumProc(HMONITOR hMon, HDC, LPRECT, LPARAM lParam) {
     mi.cbSize = sizeof(mi);
     if (GetMonitorInfoW(hMon, &mi)) {
         ++ctx->index;
-        uint32_t w = static_cast<uint32_t>(std::max<LONG>(0, mi.rcMonitor.right - mi.rcMonitor.left));
-        uint32_t h = static_cast<uint32_t>(std::max<LONG>(0, mi.rcMonitor.bottom - mi.rcMonitor.top));
-        uint32_t natW = w, natH = h;
-        QueryMonitorNativeResolution(hMon, natW, natH);
+        DisplayCaps caps{};
+        QueryMonitorDisplayCaps(hMon, caps);
+        uint32_t w = caps.currentWidth;
+        uint32_t h = caps.currentHeight;
+        uint32_t natW = caps.nativeWidth > 0 ? caps.nativeWidth : w;
+        uint32_t natH = caps.nativeHeight > 0 ? caps.nativeHeight : h;
         bool primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
         std::wostringstream ws;
         ws << L"[Monitor " << ctx->index << (primary ? L" - Primary" : L"") << L"] "
            << w << L"x" << h;
         if (natW > 0 && natH > 0 && (natW != w || natH != h)) {
             ws << L" (Panel Native: " << natW << L"x" << natH << L")";
+        }
+        if (caps.maxRefreshHz > 0) {
+            ws << L" @" << caps.maxRefreshHz << L"Hz";
         }
 
         CaptureSource src{};
@@ -144,6 +224,7 @@ BOOL CALLBACK MonitorEnumProc(HMONITOR hMon, HDC, LPRECT, LPARAM lParam) {
         src.height = h;
         src.nativeWidth = natW;
         src.nativeHeight = natH;
+        src.displayCaps = caps;
         ctx->list->push_back(std::move(src));
     }
     return TRUE;
@@ -212,11 +293,13 @@ BOOL CALLBACK WindowEnumProc(HWND hwnd, LPARAM lParam) {
     ws << L"[Window] " << title;
     if (!exeBase.empty()) ws << L" (" << exeBase << L")";
 
-    uint32_t natW = w, natH = h;
+    DisplayCaps caps{};
     HMONITOR hMon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
     if (hMon) {
-        QueryMonitorNativeResolution(hMon, natW, natH);
+        QueryMonitorDisplayCaps(hMon, caps);
     }
+    uint32_t natW = (caps.nativeWidth > 0) ? caps.nativeWidth : w;
+    uint32_t natH = (caps.nativeHeight > 0) ? caps.nativeHeight : h;
 
     CaptureSource src{};
     src.isMonitor = false;
@@ -227,6 +310,7 @@ BOOL CALLBACK WindowEnumProc(HWND hwnd, LPARAM lParam) {
     src.height = h;
     src.nativeWidth = natW;
     src.nativeHeight = natH;
+    src.displayCaps = caps;
     ctx->list->push_back(std::move(src));
     return TRUE;
 }
